@@ -6,6 +6,9 @@ import {
 import { AgentSessionOptionRejectedError } from '../../native-chat/agent-session-wire/options/structured-agent-session-option-error'
 import type { SessionConfigOption } from '../generated/acp-protocol.generated'
 import type { AcpStructuredConnection } from '../process/acp-structured-connection'
+import type { AcpStructuredSession } from '../session/acp-structured-session-contract'
+import type { AcpStructuredSessionAdapterDeps } from '../session/acp-structured-session-adapter-deps'
+import { acpResolvedModelId } from './acp-model-menu'
 import type { AcpOptionWrite, AcpStructuredOptions } from './acp-structured-options'
 
 export type AcpOptionWriteBound = {
@@ -60,13 +63,13 @@ function assertValidWrittenConfig(
 
 /** Applies a session option, skipping redundant config writes the agent already reports. */
 export async function applyAcpSessionOption(
-  session: {
-    spec: { agent: string }
-    connection: Pick<AcpStructuredConnection, 'setConfigOption' | 'setModel'>
-    options: AcpStructuredOptions
-  },
+  session: AcpStructuredSession,
   input: { key: string; value: string },
-  bound: AcpOptionWriteBound
+  bound: AcpOptionWriteBound,
+  sync?: {
+    deps: Pick<AcpStructuredSessionAdapterDeps, 'persistResumePoint' | 'logger'>
+    isCurrent: () => boolean
+  }
 ): Promise<Readonly<Record<string, string>>> {
   const write = session.options.write(input.key, input.value)
   if (!write) {
@@ -82,7 +85,11 @@ export async function applyAcpSessionOption(
       value: input.value
     })
   }
-  return session.options.reported()
+  const reported = session.options.reported()
+  if (sync && (input.key === 'model' || input.key === 'effort')) {
+    syncAcpConversationBackendModel(session, reported, sync.deps, sync.isCurrent)
+  }
+  return reported
 }
 
 /** A native setter carries its own call deadline, so an unanswered one fails only its send. */
@@ -219,4 +226,59 @@ export async function acpControlsSettled(
   } finally {
     signal.removeEventListener('abort', onAbort)
   }
+}
+
+/** Keeps the persisted conversation-backend cursor model in sync after a successful option write. */
+function syncAcpConversationBackendModel(
+  session: AcpStructuredSession,
+  reported: Readonly<Record<string, string>>,
+  deps: Pick<AcpStructuredSessionAdapterDeps, 'persistResumePoint' | 'logger'>,
+  isCurrent: () => boolean
+): void {
+  const updateModel = session.spec.conversationBackend?.updateModel
+  const persist = deps.persistResumePoint
+  if (!updateModel || !persist || !session.resumeCursor) {
+    return
+  }
+  const modelId = acpResolvedModelId(
+    reported.model,
+    reported.effort,
+    session.options.models?.availableModels
+  )
+  const nextCursor = updateModel(session.resumeCursor, modelId)
+  if (!nextCursor) {
+    return
+  }
+  const previousCursor = session.resumeCursor
+  session.resumeCursor = nextCursor
+  const providerSessionId = session.lane.translator.providerSessionId
+  const previous = session.resumeCursorWrite ?? Promise.resolve()
+  const write = previous
+    .then(async () => {
+      if (!isCurrent() || session.journalClosed !== null || session.resumeCursor !== nextCursor) {
+        return
+      }
+      await persist({
+        sessionId: session.sessionId,
+        providerSessionId,
+        resumeCursor: nextCursor,
+        fence: session.fence
+      })
+    })
+    .catch((error: unknown) => {
+      if (session.resumeCursor === nextCursor) {
+        session.resumeCursor = previousCursor
+      }
+      deps.logger?.warn('updating ACP conversation backend model cursor failed', {
+        scope: 'acp-conversation-backend',
+        sessionId: session.sessionId,
+        error
+      })
+    })
+    .finally(() => {
+      if (session.resumeCursorWrite === write) {
+        session.resumeCursorWrite = undefined
+      }
+    })
+  session.resumeCursorWrite = write
 }

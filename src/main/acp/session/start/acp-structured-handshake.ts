@@ -282,6 +282,7 @@ export async function initializeAcpStructuredSession(
   }
   assertStarting()
   child.resumed = started.kind !== 'new'
+  child.resumeCursor = resumeCursor
   child.childStops = childStops
   child.lane = liveLane
   child.turns = new AcpStructuredTurns({

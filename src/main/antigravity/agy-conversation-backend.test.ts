@@ -63,3 +63,15 @@ it('flags a recorded cursor model missing from availableModels even when current
     })
   ).toBe(false)
 })
+
+it('updates only the model in an existing cursor and ignores unchanged or invalid updates', () => {
+  const initial = '{"v":1,"auth":"agent-platform","model":"gemini-4-carbon-medium"}'
+  expect(AGY_CONVERSATION_BACKEND.updateModel?.(initial, 'gemini-4-neon-high')).toBe(
+    '{"v":1,"auth":"agent-platform","model":"gemini-4-neon-high"}'
+  )
+  expect(AGY_CONVERSATION_BACKEND.updateModel?.(initial, 'gemini-4-carbon-medium')).toBeUndefined()
+  expect(AGY_CONVERSATION_BACKEND.updateModel?.(initial, '')).toBeUndefined()
+  expect(AGY_CONVERSATION_BACKEND.updateModel?.(initial, 'x'.repeat(257))).toBeUndefined()
+  expect(AGY_CONVERSATION_BACKEND.updateModel?.(undefined, 'gemini-4-neon-high')).toBeUndefined()
+  expect(AGY_CONVERSATION_BACKEND.updateModel?.('{bad', 'gemini-4-neon-high')).toBeUndefined()
+})

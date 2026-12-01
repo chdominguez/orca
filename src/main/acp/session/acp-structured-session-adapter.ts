@@ -253,7 +253,10 @@ export class AcpStructuredSessionAdapter implements SessionAdapter {
   setOption = (input: SetOptionInput) => {
     const session = this.live(input.sessionId)
     // Bound option writes so they cannot hold the session queue indefinitely.
-    return applyAcpSessionOption(session, input, this.writeBound(session, input.signal))
+    return applyAcpSessionOption(session, input, this.writeBound(session, input.signal), {
+      deps: this.deps,
+      isCurrent: () => this.children.sessions.get(session.sessionId) === session
+    })
   }
 
   private writeBound = (session: AcpStructuredSession, signal?: AbortSignal) =>

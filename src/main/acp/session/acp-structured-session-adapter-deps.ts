@@ -49,6 +49,12 @@ export type AcpStructuredSessionAdapterDeps = {
     producer?: StructuredAgentSessionChildWorkProducer
   ) => void
   onDispatchSettledLate?: (settlement: { sessionId: string } & AcpDispatchSettlement) => void
+  persistResumePoint?: (input: {
+    sessionId: string
+    providerSessionId: string
+    resumeCursor: string
+    fence: number
+  }) => Promise<void>
   logger?: StructuredAgentSessionLogger
   now?: () => number
   mintGeneration?: () => string

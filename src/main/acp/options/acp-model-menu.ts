@@ -140,3 +140,26 @@ export function resolveAcpOptionWrite(
   }
   return null
 }
+
+/** The provider's own model id the session runs (including `<family>-<effort>` variants). */
+export function acpResolvedModelId(
+  model: string | undefined,
+  effort: string | undefined,
+  availableModels: SessionModelState['availableModels'] | undefined
+): string | undefined {
+  if (!model) {
+    return undefined
+  }
+  if (availableModels && availableModels.length > 0) {
+    if (availableModels.some((entry) => entry.modelId === model)) {
+      return model
+    }
+    if (effort) {
+      const variant = `${model}-${effort}`
+      if (availableModels.some((entry) => entry.modelId === variant)) {
+        return variant
+      }
+    }
+  }
+  return model
+}

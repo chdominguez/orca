@@ -18,7 +18,10 @@ import { nameChatFromClaudeRename } from '../naming/claude-user-rename'
 import { claudeAtRestDiscovery, codexAtRestSkillRoots } from './structured-agent-at-rest-discovery'
 import { acpListsCommandsAtRest } from '../../../acp/discovery/acp-model-discovery-policy'
 import type { AcpLaunchSpec } from '../../../acp/launch/acp-launch-contract'
-import { acpStructuredAgentDefinition } from '../../../acp/session/acp-structured-agent-definitions'
+import {
+  ACP_HANDLE_TRANSPORT,
+  acpStructuredAgentDefinition
+} from '../../../acp/session/acp-structured-agent-definitions'
 import type { SavedProviderTurnReads } from '../../../native-chat/agent-session-journal/journal-provider-turn-saved'
 import { createAcpAgentConnection } from '../../../acp/process/acp-agent-connection'
 import { createOpenCodeAcpConnection } from '../../../opencode/acp/opencode-acp-connection'
@@ -240,6 +243,21 @@ function createAcpAdapter(
       },
       ...(deps.readProcessStartTime ? { readProcessStartTime: deps.readProcessStartTime } : {}),
       onDispatchSettledLate: followUps.onDispatchSettledLate,
+      persistResumePoint: async ({ sessionId, providerSessionId, resumeCursor, fence }) => {
+        await context.store.updateRecord(sessionId, {
+          kind: 'resume-point',
+          args: {
+            fence,
+            handle: {
+              transport: ACP_HANDLE_TRANSPORT,
+              agent: spec.agent,
+              nativeId: providerSessionId,
+              resumeCursor
+            },
+            now: Date.now()
+          }
+        })
+      },
       logger: deps.logger,
       onEvent: context.deliverLifecycle
     })

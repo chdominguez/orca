@@ -3,10 +3,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ANTIGRAVITY_LAUNCH_SPEC } from '../../../antigravity/antigravity-acp-launch-spec'
+import { AGY_CONVERSATION_BACKEND } from '../../../antigravity/agy-conversation-backend'
 import { CURSOR_LAUNCH_SPEC } from '../../../cursor/cursor-acp-launch-spec'
 import {
   ACP_PROTOCOL_VERSION,
-  type InitializeResponse
+  type InitializeResponse,
+  type SessionConfigOption
 } from '../../generated/acp-protocol.generated'
 import { acpLaunchInstructions } from '../../launch/acp-instructions'
 import { AcpStructuredOptions } from '../../options/acp-structured-options'
@@ -18,9 +20,13 @@ import { AcpScriptedAgent } from '../../process/testing/acp-scripted-agent.test-
 import { AcpStructuredLane } from '../../journal/acp-structured-lane'
 import type { AcpStructuredChild } from '../children/acp-structured-child'
 import type { AcpStructuredSession } from '../acp-structured-session-contract'
+import { AcpStructuredSessionAdapter } from '../acp-structured-session-adapter'
+import { ACP_HANDLE_TRANSPORT } from '../acp-structured-agent-definitions'
 import { applyAcpMessageOptions } from '../../turns/acp-message-execution-options'
 import { AcpStructuredChildren } from '../children/acp-structured-child-lifecycle'
 import { acpPoisonedSessionItemId } from './acp-session-reopen-failure'
+import { reviseAgentSessionProviderResumePoint } from '../../../runtime/agent-session/ownership/agent-session-provider-handle-transition'
+import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 import {
   closeTestAgentSessionDatabase,
   openTestAgentSessionDatabase
@@ -440,6 +446,227 @@ describe('an Antigravity chat open', () => {
       )
     ).resolves.toBe(true)
     expect(writes).toEqual([])
+  })
+
+  it('synchronizes resumeCursor.model on mid-session model and effort switches so cold resume survives startup default retirement', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'orca-agy-model-sync-'))
+    const dataDirectory = await mkdtemp(join(tmpdir(), 'orca-agy-model-sync-data-'))
+    folders.push(cwd, dataDirectory)
+    const sessionId = 'chat-model-sync'
+    const nativeId = 'conv-model-sync-1'
+    let activeFamily = 'gemini-4-carbon'
+    let activeEffort = 'medium'
+    const selectConfig = (): SessionConfigOption[] => [
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        currentValue: activeFamily,
+        options: [
+          { value: 'gemini-4-carbon', name: 'Carbon' },
+          { value: 'gemini-4-neon', name: 'Neon' }
+        ]
+      },
+      {
+        id: 'effort',
+        name: 'Thinking level',
+        category: 'thought_level',
+        type: 'select',
+        currentValue: activeEffort,
+        options: [
+          { value: 'medium', name: 'Medium' },
+          { value: 'high', name: 'High' }
+        ]
+      }
+    ]
+    const initialModels = [
+      { modelId: 'gemini-4-carbon-medium', name: 'Carbon (Medium)' },
+      { modelId: 'gemini-4-neon-medium', name: 'Neon (Medium)' },
+      { modelId: 'gemini-4-neon-high', name: 'Neon (High)' }
+    ]
+    const agent = new AcpScriptedAgent()
+    agent.on('initialize', (frame) =>
+      agent.reply(frame, {
+        protocolVersion: 1,
+        agentCapabilities: { sessionCapabilities: { resume: {} } }
+      })
+    )
+    agent.on('session/new', (frame) =>
+      agent.reply(frame, {
+        sessionId: nativeId,
+        models: { currentModelId: 'gemini-4-carbon-medium', availableModels: initialModels },
+        configOptions: selectConfig()
+      })
+    )
+    agent.on('session/set_config_option', (frame) => {
+      const params =
+        typeof frame.params === 'object' && frame.params !== null ? frame.params : undefined
+      const configId =
+        params && 'configId' in params && typeof params.configId === 'string' ? params.configId : ''
+      const value =
+        params && 'value' in params && typeof params.value === 'string' ? params.value : ''
+      if (configId === 'model') {
+        activeFamily = value
+      } else if (configId === 'effort') {
+        activeEffort = value
+      }
+      agent.reply(frame, { configOptions: selectConfig() })
+    })
+
+    let record: AgentSessionRecord | null = null
+    const persistedCursors: string[] = []
+    let notifyPersisted = () => {}
+    const waitPersisted = (count: number) =>
+      new Promise<void>((resolve) => {
+        if (persistedCursors.length >= count) {
+          resolve()
+          return
+        }
+        const prev = notifyPersisted
+        notifyPersisted = () => {
+          prev()
+          if (persistedCursors.length >= count) {
+            resolve()
+          }
+        }
+      })
+
+    const adapter = new AcpStructuredSessionAdapter({
+      spec: ANTIGRAVITY_LAUNCH_SPEC,
+      dataDirectory,
+      resolveLaunch: async () =>
+        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: only these launch fields are read by acquire/open.
+        ({
+          spec: ANTIGRAVITY_LAUNCH_SPEC,
+          command: 'agy',
+          args: [],
+          cwd,
+          env: {},
+          resume: null
+        }) as unknown as Awaited<
+          ReturnType<ConstructorParameters<typeof AcpStructuredSessionAdapter>[0]['resolveLaunch']>
+        >,
+      readLaunch: async () => {
+        throw new Error('unused')
+      },
+      connect: (launch, handlers) => new FakeAcpChild(launch, handlers, agent),
+      readProcessStartTime: async () => 1234,
+      persistResumePoint: async ({ providerSessionId, resumeCursor, fence }) => {
+        record = reviseAgentSessionProviderResumePoint({
+          record: record!,
+          fence,
+          handle: {
+            transport: ACP_HANDLE_TRANSPORT,
+            agent: 'antigravity',
+            nativeId: providerSessionId,
+            resumeCursor
+          },
+          now: 100
+        })
+        persistedCursors.push(resumeCursor)
+        notifyPersisted()
+      },
+      now: () => 42
+    })
+    try {
+      const events = createDeferredStructuredAgentSessionEventSink({
+        sessionId,
+        logger: { warn: () => {}, error: () => {} }
+      })
+      const acquired = await adapter.acquire({
+        identity: {
+          sessionId,
+          workspaceId: 'ws-1',
+          hostId: 'local',
+          agent: 'antigravity',
+          providerHandle: null
+        },
+        fence: 1,
+        spawnToken: 'tok-1',
+        permissionMode: 'own',
+        events: events.sink
+      })
+      const opened = await adapter.open({
+        sessionId,
+        fence: 1,
+        acquisitionGeneration: acquired.acquisitionGeneration,
+        signal: new AbortController().signal
+      })
+      const initialLink = opened.link!
+      expect(initialLink.handle.resumeCursor).toBe(
+        '{"v":1,"auth":"agy-login","model":"gemini-4-carbon-medium"}'
+      )
+      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: reviseAgentSessionProviderResumePoint only reads lease, provider, providerHandleChain, and updatedAt.
+      record = {
+        sessionId,
+        provider: 'antigravity',
+        lease: { runtimeFence: 1, claimStatus: 'live' },
+        providerHandleChain: [initialLink],
+        updatedAt: 42
+      } as unknown as AgentSessionRecord
+
+      // 1. Switch family A -> B, then effort medium -> high; resumeCursor tracks resolved variant B.
+      await adapter.setOption({ sessionId, fence: 1, key: 'model', value: 'gemini-4-neon' })
+      await waitPersisted(1)
+      expect(record.providerHandleChain).toHaveLength(1)
+      expect(record.providerHandleChain[0]?.linkId).toBe(initialLink.linkId)
+      expect(record.providerHandleChain[0]?.handle.resumeCursor).toBe(
+        '{"v":1,"auth":"agy-login","model":"gemini-4-neon-medium"}'
+      )
+
+      await adapter.setOption({ sessionId, fence: 1, key: 'effort', value: 'high' })
+      await waitPersisted(2)
+      const updatedCursor = record.providerHandleChain[0]?.handle.resumeCursor
+      expect(updatedCursor).toBe('{"v":1,"auth":"agy-login","model":"gemini-4-neon-high"}')
+
+      // 2. Cold resume when catalog drops A (gemini-4-carbon-medium) but still offers B (gemini-4-neon-high).
+      const resumeWithB = {
+        models: {
+          currentModelId: 'gemini-4-neon-high',
+          availableModels: [{ modelId: 'gemini-4-neon-high', name: 'Neon (High)' }]
+        }
+      }
+      expect(AGY_CONVERSATION_BACKEND.movedAfterResume?.(updatedCursor, resumeWithB)).toBe(false)
+      const resumed = await openAntigravityChat({
+        cursor: updatedCursor,
+        currentModelId: 'gemini-4-neon-high'
+      })
+      expect(resumed.frames.map(({ method }) => method)).toEqual([
+        'initialize',
+        'session/resume',
+        'session/prompt'
+      ])
+      expect(resumed.link).toMatchObject({
+        origin: 'resumed',
+        handle: { nativeId: 'earlier-session', resumeCursor: updatedCursor }
+      })
+      expect(resumed.link?.replaces).toBeUndefined()
+
+      // 3. Cold resume when catalog drops B still detects the move and replaces with backend-changed.
+      const resumeWithoutB = {
+        models: {
+          currentModelId: 'gemini-5-nova-high',
+          availableModels: [{ modelId: 'gemini-5-nova-high', name: 'Nova (High)' }]
+        }
+      }
+      expect(AGY_CONVERSATION_BACKEND.movedAfterResume?.(updatedCursor, resumeWithoutB)).toBe(true)
+      const replaced = await openAntigravityChat({
+        cursor: updatedCursor,
+        currentModelId: 'gemini-4-carbon',
+        modelOffered: true
+      })
+      expect(replaced.frames.map(({ method }) => method)).toEqual([
+        'initialize',
+        'session/resume',
+        'session/new',
+        'session/prompt'
+      ])
+      expect(replaced.link?.replaces?.reason).toBe('backend-changed')
+    } finally {
+      await adapter.closeAll()
+      agent.close()
+    }
   })
 })
 

@@ -33,6 +33,8 @@ export type AcpStructuredChild = Pick<
   unbindReadingControl?: () => void
   open: (signal: AbortSignal) => Promise<StructuredAgentSessionProviderOpenResult>
   resumed?: boolean
+  resumeCursor?: string
+  resumeCursorWrite?: Promise<void>
   closing?: Promise<boolean>
   dispose: () => void
 }

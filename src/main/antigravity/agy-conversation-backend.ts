@@ -54,6 +54,13 @@ export const AGY_CONVERSATION_BACKEND: AcpConversationBackend = {
       ...(model && model.length <= 256 ? { model } : {})
     })
   },
+  updateModel: (cursor, model) => {
+    const recorded = readAgyConversationBackend(cursor)
+    if (!recorded || !model || model.length > 256 || recorded.model === model) {
+      return undefined
+    }
+    return JSON.stringify({ v: 1, auth: recorded.auth, model })
+  },
   movedBeforeResume: (cursor, launch) => {
     const recorded = readAgyConversationBackend(cursor)
     return recorded !== undefined && recorded.auth !== authRoute(launch)

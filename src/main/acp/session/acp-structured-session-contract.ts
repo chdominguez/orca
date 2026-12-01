@@ -40,6 +40,8 @@ export type AcpStructuredSession = {
   /** Null while provider events can still reach the journal. */
   journalClosed: string | null
   historyCatchUp?: AbortController
+  resumeCursor?: string
+  resumeCursorWrite?: Promise<void>
   /** Exit was proven and reported to the host. */
   ended: boolean
   exitObservedAt: number | null

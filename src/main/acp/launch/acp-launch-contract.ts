@@ -32,6 +32,7 @@ export type AcpConversationBackend = {
     response: AcpSessionStarted['response'],
     resumedCursor?: string
   ): string | undefined
+  updateModel?(cursor: string | undefined, model: string | undefined): string | undefined
   movedBeforeResume?(
     cursor: string | undefined,
     launch: Pick<AcpStructuredLaunch, 'antigravityChatAuth'>
