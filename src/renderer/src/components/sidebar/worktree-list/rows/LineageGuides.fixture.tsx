@@ -118,7 +118,7 @@ const ctx: WorktreeItemRowContext = {
 }
 
 function Tree({ newCardStyle }: { newCardStyle: boolean }): React.JSX.Element {
-  const projection = buildLineageRowProjection(rows, 'repo', newCardStyle)
+  const projection = buildLineageRowProjection(rows, 'repo', newCardStyle, false)
   return (
     <div className="bg-worktree-sidebar py-1.5 text-worktree-sidebar-foreground">
       {rows.map((row, index) => {
